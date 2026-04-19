@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 type TimeUnit = 'day' | 'week' | 'month' | 'quarter';
 type ItemStatus = 'draft' | 'open' | 'closed';
+type ThemeMode = 'system' | 'light' | 'dark';
 
 type RoadmapItem = {
   id: number;
@@ -46,6 +47,28 @@ const statusText: Record<ItemStatus, string> = {
 };
 
 const fallbackItemColor = '#8c959f';
+const headerHeight = 70;
+const rowHeight = 48;
+const themeStorageKey = 'roadmap-theme-mode';
+
+function readStoredThemeMode(): ThemeMode {
+  if (typeof window === 'undefined') return 'system';
+  try {
+    const stored = window.localStorage.getItem(themeStorageKey);
+    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function writeStoredThemeMode(mode: ThemeMode) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(themeStorageKey, mode);
+  } catch {
+    // Ignore storage failures and keep runtime state working.
+  }
+}
 
 function parseDate(value: string) {
   return new Date(`${value}T00:00:00`);
@@ -124,12 +147,26 @@ function unitIndex(date: Date, start: Date, unit: TimeUnit) {
   return Math.floor(((date.getFullYear() - start.getFullYear()) * 12 + (date.getMonth() - start.getMonth())) / 3);
 }
 
+function fractionalUnitIndex(date: Date, start: Date, unit: TimeUnit) {
+  const currentUnitStart = getUnitStart(date, unit);
+  const nextUnitStart = addUnit(currentUnitStart, unit, 1);
+  const wholeIndex = unitIndex(currentUnitStart, start, unit);
+  const progress = (date.getTime() - currentUnitStart.getTime()) / (nextUnitStart.getTime() - currentUnitStart.getTime());
+  return wholeIndex + Math.min(Math.max(progress, 0), 1);
+}
+
 export default function App() {
   const [data, setData] = useState<RoadmapData | null>(null);
   const [analystColors, setAnalystColors] = useState<AnalystColor[]>([]);
   const [timeUnit, setTimeUnit] = useState<TimeUnit>('day');
   const [selectedItem, setSelectedItem] = useState<RoadmapItem | null>(null);
   const [query, setQuery] = useState('');
+  const [now, setNow] = useState(() => new Date());
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredThemeMode());
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const sidebarListRef = useRef<HTMLDivElement | null>(null);
   const syncScrollRef = useRef<null | 'timeline' | 'sidebar'>(null);
@@ -150,6 +187,27 @@ export default function App() {
         setAnalystColors([]);
       });
   }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event: MediaQueryListEvent) => setSystemPrefersDark(event.matches);
+    setSystemPrefersDark(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+
+  const resolvedTheme = themeMode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themeMode;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+    document.documentElement.style.colorScheme = resolvedTheme;
+    writeStoredThemeMode(themeMode);
+  }, [resolvedTheme, themeMode]);
 
   const visible = useMemo(() => {
     if (!data) return null;
@@ -183,16 +241,23 @@ export default function App() {
       return { item, left, barWidth, start, end, color };
     });
 
-    return { items, columns, bars, width, rangeStart, rangeEnd };
+    const height = Math.max(rowHeight, items.length * rowHeight);
+
+    return { items, columns, bars, width, rangeStart, rangeEnd, height };
   }, [analystColors, data, query, timeUnit]);
+
+  const todayLineLeft = useMemo(() => {
+    if (!visible) return null;
+    const position = fractionalUnitIndex(now, visible.rangeStart, timeUnit) * unitWidths[timeUnit];
+    if (position < 0 || position > visible.width) return null;
+    return position;
+  }, [now, timeUnit, visible]);
 
   const scrollToToday = () => {
     const el = timelineRef.current;
     if (!el || !visible) return;
 
-    const today = new Date();
-    const todayUnit = getUnitStart(today, timeUnit);
-    const offset = unitIndex(todayUnit, visible.rangeStart, timeUnit) * unitWidths[timeUnit];
+    const offset = fractionalUnitIndex(now, visible.rangeStart, timeUnit) * unitWidths[timeUnit];
     el.scrollTo({ left: Math.max(0, offset - 220), behavior: 'smooth' });
   };
 
@@ -234,6 +299,13 @@ export default function App() {
         </div>
 
         <div className="header-controls">
+          <div className="segmented theme-switcher">
+            {(['system', 'dark', 'light'] as ThemeMode[]).map((mode) => (
+              <button key={mode} className={themeMode === mode ? 'active' : ''} onClick={() => setThemeMode(mode)}>
+                {mode === 'system' ? 'System' : mode === 'dark' ? 'Dark' : 'Light'}
+              </button>
+            ))}
+          </div>
           <div className="segmented">
             {(['day', 'week', 'month', 'quarter'] as TimeUnit[]).map((unit) => (
               <button key={unit} className={timeUnit === unit ? 'active' : ''} onClick={() => setTimeUnit(unit)}>
@@ -268,6 +340,11 @@ export default function App() {
         </aside>
 
         <section className="timeline-wrap" ref={timelineRef} onScroll={syncTimelineScroll}>
+          <div className="timeline-overlay" style={{ width: visible.width, height: visible.height + headerHeight }}>
+            {todayLineLeft !== null ? (
+              <div className="timeline-today-line" style={{ left: todayLineLeft }} />
+            ) : null}
+          </div>
           <div className="timeline-headers" style={{ width: visible.width }}>
             {visible.columns.map((column, index) => {
               const isToday = getUnitStart(new Date(), timeUnit).getTime() === column.date.getTime();
@@ -280,15 +357,15 @@ export default function App() {
             })}
           </div>
 
-          <div className="timeline-grid" style={{ width: visible.width }}>
+          <div className="timeline-grid" style={{ width: visible.width, height: visible.height }}>
             {visible.columns.map((column, index) => (
-              <div key={index} className="timeline-grid-cell" style={{ width: unitWidths[timeUnit] }} />
+              <div key={index} className="timeline-grid-cell" style={{ width: unitWidths[timeUnit], height: visible.height }} />
             ))}
             {visible.items.map((item, rowIndex) => {
               const bar = visible.bars.find((entry) => entry.item.id === item.id);
               if (!bar) return null;
               return (
-                <div key={item.id} className="timeline-row" style={{ top: rowIndex * 48 }}>
+                <div key={item.id} className="timeline-row" style={{ top: rowIndex * rowHeight }}>
                   <button
                     className={`bar status-${item.status} ${selectedItem?.id === item.id ? 'selected' : ''}`}
                     style={{
@@ -314,6 +391,9 @@ export default function App() {
 
       {selectedItem && (
         <aside className="details-panel">
+          <button className="details-close details-close--corner" onClick={() => setSelectedItem(null)} aria-label="Close selected item preview">
+            X
+          </button>
           <div className="details-head">
             <div>
               <p className="eyebrow">Selected item</p>
