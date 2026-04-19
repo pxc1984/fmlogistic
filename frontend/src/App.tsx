@@ -19,6 +19,12 @@ type RoadmapData = {
   items: RoadmapItem[];
 };
 
+type AnalystColor = {
+  id: string;
+  name: string;
+  color: string;
+};
+
 const unitLabels: Record<TimeUnit, string> = {
   day: 'Day',
   week: 'Week',
@@ -33,17 +39,13 @@ const unitWidths: Record<TimeUnit, number> = {
   quarter: 220,
 };
 
-const itemColors: Record<ItemStatus, string> = {
-  draft: '#e9ecef',
-  open: '#0969da',
-  closed: '#8250df',
-};
-
 const statusText: Record<ItemStatus, string> = {
   draft: 'Draft',
   open: 'Open',
   closed: 'Closed',
 };
+
+const fallbackItemColor = '#8c959f';
 
 function parseDate(value: string) {
   return new Date(`${value}T00:00:00`);
@@ -124,20 +126,29 @@ function unitIndex(date: Date, start: Date, unit: TimeUnit) {
 
 export default function App() {
   const [data, setData] = useState<RoadmapData | null>(null);
+  const [analystColors, setAnalystColors] = useState<AnalystColor[]>([]);
   const [timeUnit, setTimeUnit] = useState<TimeUnit>('day');
   const [selectedItem, setSelectedItem] = useState<RoadmapItem | null>(null);
   const [query, setQuery] = useState('');
   const timelineRef = useRef<HTMLDivElement | null>(null);
+  const sidebarListRef = useRef<HTMLDivElement | null>(null);
+  const syncScrollRef = useRef<null | 'timeline' | 'sidebar'>(null);
 
   useEffect(() => {
-    fetch('/roadmap-data.json')
-      .then((res) => res.json())
-      .then((json: RoadmapData) => {
-        setData(json);
+    Promise.all([
+      fetch('/roadmap-data.json').then((res) => res.json()),
+      fetch('/analysts.json').then((res) => res.json()),
+    ])
+      .then(([roadmapJson, analystsJson]: [RoadmapData, AnalystColor[]]) => {
+        setData(roadmapJson);
+        setAnalystColors(analystsJson);
         setTimeUnit('day');
-        setSelectedItem(json.items[0] ?? null);
+        setSelectedItem(roadmapJson.items[0] ?? null);
       })
-      .catch(() => setData(null));
+      .catch(() => {
+        setData(null);
+        setAnalystColors([]);
+      });
   }, []);
 
   const visible = useMemo(() => {
@@ -168,11 +179,12 @@ export default function App() {
       const rightUnits = Math.max(leftUnits + 1, unitIndex(end, rangeStart, timeUnit) + 1);
       const left = leftUnits * unitWidths[timeUnit];
       const barWidth = Math.max(unitWidths[timeUnit] * 0.6, (rightUnits - leftUnits) * unitWidths[timeUnit] - 8);
-      return { item, left, barWidth, start, end };
+      const color = analystColors.find((entry) => entry.id === item.assignee)?.color ?? fallbackItemColor;
+      return { item, left, barWidth, start, end, color };
     });
 
     return { items, columns, bars, width, rangeStart, rangeEnd };
-  }, [data, query, timeUnit]);
+  }, [analystColors, data, query, timeUnit]);
 
   const scrollToToday = () => {
     const el = timelineRef.current;
@@ -182,6 +194,28 @@ export default function App() {
     const todayUnit = getUnitStart(today, timeUnit);
     const offset = unitIndex(todayUnit, visible.rangeStart, timeUnit) * unitWidths[timeUnit];
     el.scrollTo({ left: Math.max(0, offset - 220), behavior: 'smooth' });
+  };
+
+  const syncTimelineScroll = () => {
+    if (syncScrollRef.current === 'sidebar') return;
+    syncScrollRef.current = 'timeline';
+    if (timelineRef.current && sidebarListRef.current) {
+      sidebarListRef.current.scrollTop = timelineRef.current.scrollTop;
+    }
+    window.requestAnimationFrame(() => {
+      syncScrollRef.current = null;
+    });
+  };
+
+  const syncSidebarScroll = () => {
+    if (syncScrollRef.current === 'timeline') return;
+    syncScrollRef.current = 'sidebar';
+    if (timelineRef.current && sidebarListRef.current) {
+      timelineRef.current.scrollTop = sidebarListRef.current.scrollTop;
+    }
+    window.requestAnimationFrame(() => {
+      syncScrollRef.current = null;
+    });
   };
 
   if (!data || !visible) {
@@ -196,8 +230,7 @@ export default function App() {
     <div className="roadmap-container">
       <header className="roadmap-header">
         <div>
-          <h1>Roadmap</h1>
-          <p>Static GitHub Projects style roadmap loaded from local JSON.</p>
+          <h1>FM Logistics</h1>
         </div>
 
         <div className="header-controls">
@@ -218,7 +251,7 @@ export default function App() {
             <input id="roadmap-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search items..." />
           </div>
 
-          <div className="sidebar-list">
+          <div className="sidebar-list" ref={sidebarListRef} onScroll={syncSidebarScroll}>
             {visible.items.map((item) => (
               <button
                 key={item.id}
@@ -234,7 +267,7 @@ export default function App() {
           </div>
         </aside>
 
-        <section className="timeline-wrap" ref={timelineRef}>
+        <section className="timeline-wrap" ref={timelineRef} onScroll={syncTimelineScroll}>
           <div className="timeline-headers" style={{ width: visible.width }}>
             {visible.columns.map((column, index) => {
               const isToday = getUnitStart(new Date(), timeUnit).getTime() === column.date.getTime();
@@ -261,7 +294,7 @@ export default function App() {
                     style={{
                       left: bar.left,
                       width: bar.barWidth,
-                      background: itemColors[item.status],
+                      background: bar.color,
                     }}
                     title={`${item.title} | ${item.start} → ${item.end} | ${statusText[item.status]}`}
                     onClick={() => setSelectedItem(item)}
