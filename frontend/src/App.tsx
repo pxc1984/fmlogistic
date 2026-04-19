@@ -50,6 +50,7 @@ const fallbackItemColor = '#8c959f';
 const headerHeight = 70;
 const rowHeight = 48;
 const themeStorageKey = 'roadmap-theme-mode';
+const assetBaseUrl = import.meta.env.BASE_URL;
 
 function readStoredThemeMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system';
@@ -173,8 +174,8 @@ export default function App() {
 
   useEffect(() => {
     Promise.all([
-      fetch('/roadmap-data.json').then((res) => res.json()),
-      fetch('/analysts.json').then((res) => res.json()),
+      fetch(`${assetBaseUrl}roadmap-data.json`).then((res) => res.json()),
+      fetch(`${assetBaseUrl}analysts.json`).then((res) => res.json()),
     ])
       .then(([roadmapJson, analystsJson]: [RoadmapData, AnalystColor[]]) => {
         setData(roadmapJson);

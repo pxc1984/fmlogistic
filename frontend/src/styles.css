@@ -104,6 +104,7 @@ button, input { font: inherit; }
 }
 
 .loading-card {
+  color: var(--text-primary);
   padding: 16px 20px;
   border: 1px solid var(--border);
   border-radius: 14px;
